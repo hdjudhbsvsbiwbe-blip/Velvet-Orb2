@@ -1,0 +1,143 @@
+name: Build Android APK & AAB
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "App versionName (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+      version_code:
+        description: "App versionCode (integer, increment for each Play Store upload)"
+        required: false
+        default: "1"
+
+jobs:
+  build-android:
+    name: Build APK & AAB (Velvet Orb)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build offline web bundle
+        run: npm run build
+
+      - name: Bootstrap Capacitor Android project
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Set Android version & portrait lock
+        env:
+          APP_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0.0' }}
+          APP_VERSION_CODE: ${{ github.event.inputs.version_code || github.run_number }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            gradle = gradle.replace(/versionCode\s+\d+/, "versionCode " + process.env.APP_VERSION_CODE);
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, "versionName \"" + process.env.APP_VERSION_NAME + "\"");
+            fs.writeFileSync(gradlePath, gradle);
+
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            if (!xml.includes("android:screenOrientation")) {
+              xml = xml.replace("<activity", "<activity\n            android:screenOrientation=\"portrait\"");
+            }
+            fs.writeFileSync(manifestPath, xml);
+          '
+
+      - name: Build Debug APK, Release APK & Release AAB
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease bundleRelease --no-daemon
+
+      - name: Sign Release APK & AAB
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p outputs
+          cp android/app/build/outputs/apk/debug/app-debug.apk outputs/VelvetOrb-ColorSort-debug.apk
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "Using repository signing keystore from GitHub Secrets..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
+            KS_PASS="$KEYSTORE_PASSWORD"
+            KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            ALIAS="$KEY_ALIAS"
+          else
+            echo "No signing secrets found; generating a temporary test keystore..."
+            KS_PASS="velvetorb2026"
+            KEY_PASS="velvetorb2026"
+            ALIAS="velvetorb"
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Maya Akter Ritu Devs, O=MAYA, L=Dhaka, C=BD"
+          fi
+
+          export KS_PASS KEY_PASS
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            outputs/VelvetOrb-aligned.apk
+
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass "env:KS_PASS" \
+            --key-pass "env:KEY_PASS" \
+            --ks-key-alias "$ALIAS" \
+            --out outputs/VelvetOrb-ColorSort-release.apk \
+            outputs/VelvetOrb-aligned.apk
+
+          rm -f outputs/VelvetOrb-aligned.apk outputs/VelvetOrb-ColorSort-release.apk.idsig
+
+          cp android/app/build/outputs/bundle/release/app-release.aab outputs/VelvetOrb-ColorSort-release.aab
+          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore release.keystore \
+            -storepass "$KS_PASS" \
+            -keypass "$KEY_PASS" \
+            outputs/VelvetOrb-ColorSort-release.aab "$ALIAS"
+
+          rm -f release.keystore
+
+      - name: Upload APK & AAB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelvetOrb-ColorSort-Android-${{ github.run_number }}
+          path: outputs/*
+          retention-days: 30
