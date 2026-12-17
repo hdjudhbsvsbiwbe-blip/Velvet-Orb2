@@ -1,0 +1,12 @@
+{
+	"appId": "com.mayaakterritudevs.velvetorb",
+	"appName": "Velvet Orb: Color Sort",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	},
+	"android": {
+		"backgroundColor": "#2a0a3d",
+		"allowMixedContent": false
+	}
+}

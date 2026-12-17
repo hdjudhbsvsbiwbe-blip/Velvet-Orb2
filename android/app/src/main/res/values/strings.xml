@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Velvet Orb: Color Sort</string>
+    <string name="title_activity_main">Velvet Orb: Color Sort</string>
+    <string name="package_name">com.mayaakterritudevs.velvetorb</string>
+    <string name="custom_url_scheme">com.mayaakterritudevs.velvetorb</string>
+</resources>
